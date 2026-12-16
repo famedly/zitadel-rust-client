@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "famedly-zitadel-rust-client"
-version = "0.16.2"
+version = "0.16.3"
 dependencies = [
  "anyhow",
  "anyhow_ext",
