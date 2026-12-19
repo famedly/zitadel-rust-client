@@ -122,8 +122,9 @@ pub struct EventsRead {
 	/// Dates with more events than Zitadel shows.
 	pub too_many: Vec<Micros>,
 	/// The newest date read, less the time the reading took: what showed up
-	/// behind the reading is older than the newest by as much.
-	newest: Option<Micros>,
+	/// behind the reading is older than the newest by as much. `None` when
+	/// nothing was read.
+	pub newest: Option<Micros>,
 }
 
 /// How far a follower of the event log has come.
@@ -158,13 +159,11 @@ impl EventCursor {
 		self.done.insert(key);
 	}
 
-	/// Call once every new event of `read` is done or kept elsewhere: moves the
-	/// position to `OPEN_TRANSACTIONS` before the newest event read (never
-	/// back) and forgets the done events at or before it.
-	pub fn advance(&mut self, read: &EventsRead) {
-		if let Some(newest) = read.newest {
-			self.position = self.position.max(newest.saturating_sub(OPEN_TRANSACTIONS));
-		}
+	/// Call once every new event up to `newest` (of `EventsRead::newest`) is
+	/// done or kept elsewhere: moves the position to `OPEN_TRANSACTIONS` before
+	/// it (never back) and forgets the done events at or before it.
+	pub fn advance(&mut self, newest: Micros) {
+		self.position = self.position.max(newest.saturating_sub(OPEN_TRANSACTIONS));
 		self.done.retain(|(date, ..)| *date > self.position);
 	}
 }
@@ -427,14 +426,6 @@ mod tests {
 		assert_eq!(event.editor.expect("editor").user_id, "");
 	}
 
-	fn events_read(dates: &[Micros]) -> EventsRead {
-		EventsRead {
-			new: dates.iter().map(|date| event(0, *date)).collect(),
-			too_many: vec![],
-			newest: dates.iter().copied().max(),
-		}
-	}
-
 	#[test]
 	fn event_at_or_before_the_position_or_done_is_known() {
 		let mut cursor = EventCursor { position: 100, ..EventCursor::default() };
@@ -452,15 +443,13 @@ mod tests {
 		let mut cursor = EventCursor::default();
 		cursor.done(key(OPEN_TRANSACTIONS));
 		cursor.done(key(OPEN_TRANSACTIONS + 1));
-		cursor.advance(&events_read(&[OPEN_TRANSACTIONS + 5, 2 * OPEN_TRANSACTIONS]));
+		cursor.advance(2 * OPEN_TRANSACTIONS);
 		assert_eq!(cursor.position, OPEN_TRANSACTIONS);
 		assert_eq!(cursor.done, BTreeSet::from([key(OPEN_TRANSACTIONS + 1)]));
 
-		cursor.advance(&events_read(&[1]));
+		cursor.advance(1);
 		assert_eq!(cursor.position, OPEN_TRANSACTIONS);
 		assert_eq!(cursor.done.len(), 1);
-		cursor.advance(&events_read(&[]));
-		assert_eq!(cursor.position, OPEN_TRANSACTIONS);
 	}
 
 	#[test]
