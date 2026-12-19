@@ -8,6 +8,13 @@ SPDX-License-Identifier: Apache-2.0
 
 All notable changes to this project will be documented in this file.
 
+## [0.16.4] - 2026-12-19
+
+### Features
+
+- Read the event log: `Zitadel::events_after` and `EventCursor`
+- An event whose editor has no name, user ID or service parses
+
 ## [0.16.3] - 2026-12-16
 
 ### Bug Fixes
