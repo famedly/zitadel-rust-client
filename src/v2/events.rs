@@ -30,25 +30,38 @@ impl Zitadel {
 		after: Micros,
 		types: &[&str],
 	) -> Result<(Vec<V1Event>, Vec<Micros>)> {
-		every_event(after, |since, until| async move {
-			self.list_events(&V1ListEventsRequest {
-				asc: Some(true),
-				limit: Some(PAGE_SIZE.try_into()?),
-				event_types: Some(types.iter().map(|&kind| kind.to_owned()).collect()),
-				range: Some(CreationDateRange {
-					since: Some(date(since)?),
-					until: until.map(date).transpose()?,
-				}),
-				..V1ListEventsRequest::default()
+		let mut events = Vec::new();
+		let mut too_many = Vec::new();
+		for types in types.chunks(MAX_EVENT_TYPES) {
+			let (read, crowded) = every_event(after, |since, until| async move {
+				self.list_events(&V1ListEventsRequest {
+					asc: Some(true),
+					limit: Some(PAGE_SIZE.try_into()?),
+					event_types: Some(types.iter().map(|&kind| kind.to_owned()).collect()),
+					range: Some(CreationDateRange {
+						since: Some(date(since)?),
+						until: until.map(date).transpose()?,
+					}),
+					..V1ListEventsRequest::default()
+				})
+				.await
 			})
-			.await
-		})
-		.await
+			.await?;
+			events.extend(read);
+			too_many.extend(crowded);
+		}
+		events.sort_by_key(V1Event::micros);
+		too_many.sort_unstable();
+		too_many.dedup();
+		Ok((events, too_many))
 	}
 }
 
 /// The most Zitadel answers at once.
 pub const PAGE_SIZE: usize = 1000;
+
+/// The most event types Zitadel searches for at once.
+const MAX_EVENT_TYPES: usize = 30;
 
 /// Microseconds since 1970, the precision Zitadel stores.
 pub type Micros = i64;
@@ -411,6 +424,72 @@ mod tests {
 		assert_eq!(read(&dates).await, (PAGE_SIZE + 3, vec![7]));
 		let dates = vec![7; 999];
 		assert_eq!(read(&dates).await, (999, vec![]));
+	}
+
+	/// Zitadel refuses a search for more than 30 event types.
+	#[tokio::test]
+	async fn more_types_than_one_search_takes_are_all_read() {
+		use reqwest_middleware::ClientBuilder;
+		use serde_json::{Value, json};
+		use wiremock::{
+			Mock, MockServer, Request, ResponseTemplate,
+			matchers::{method, path},
+		};
+
+		use crate::v2::private_key_jwt::{KeyType, PrivateKeyJWTFile};
+
+		let server = MockServer::start().await;
+		let token = json!({ "access_token": "t", "token_type": "Bearer", "expires_in": 600 });
+		Mock::given(method("POST"))
+			.and(path("/oauth/v2/token"))
+			.respond_with(ResponseTemplate::new(200).set_body_json(token))
+			.mount(&server)
+			.await;
+		Mock::given(method("POST"))
+			.and(path("/admin/v1/events/_search"))
+			.respond_with(|request: &Request| {
+				let query: Value = request.body_json().expect("JSON");
+				let types = query["eventTypes"].as_array().expect("types").clone();
+				if types.len() > 30 {
+					let message = "invalid ListEventsRequest.EventTypes: value must contain no more \
+					               than 30 item(s)";
+					return ResponseTemplate::new(400)
+						.set_body_json(json!({ "code": 3, "message": message }));
+				}
+				let events: Vec<_> = types
+					.iter()
+					.map(|kind| {
+						json!({
+							"aggregate": { "id": kind, "resourceOwner": "org" },
+							"sequence": "1",
+							"creationDate": "2026-01-01T00:00:00.000001Z",
+							"type": { "type": kind },
+						})
+					})
+					.collect();
+				ResponseTemplate::new(200).set_body_json(json!({ "events": events }))
+			})
+			.mount(&server)
+			.await;
+		let dir = tempfile::tempdir().expect("a directory");
+		let key_file = dir.path().join("key.json");
+		let key = PrivateKeyJWTFile {
+			r#type: KeyType::ServiceAccount,
+			key_id: String::new(),
+			key: include_str!("../../tests/fixtures/test-rsa.key").to_owned(),
+			id: String::new(),
+		};
+		std::fs::write(&key_file, serde_json::to_string(&key).expect("JSON")).expect("written");
+		let url = url::Url::parse(&server.uri()).expect("a URL");
+		let client = ClientBuilder::new(reqwest::Client::new()).build();
+		let zitadel = Zitadel::new(client, url, key_file, None).await.expect("a client");
+		let types: Vec<String> = (0..31).map(|i| format!("type.{i}")).collect();
+		let types: Vec<&str> = types.iter().map(String::as_str).collect();
+
+		let (events, too_many) = zitadel.events_after(0, &types).await.expect("read");
+
+		assert_eq!(events.len(), 31, "an event of each type");
+		assert!(too_many.is_empty());
 	}
 
 	/// Only type-checked: a consumer calls these from `#[async_trait]` methods
