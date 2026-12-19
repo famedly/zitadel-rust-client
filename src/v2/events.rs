@@ -30,7 +30,7 @@ impl Zitadel {
 		after: Micros,
 		types: &[&str],
 	) -> Result<(Vec<V1Event>, Vec<Micros>)> {
-		every_event(after, async |since, until| {
+		every_event(after, |since, until| async move {
 			self.list_events(&V1ListEventsRequest {
 				asc: Some(true),
 				limit: Some(PAGE_SIZE.try_into()?),
@@ -69,10 +69,12 @@ fn date(micros: Micros) -> Result<OffsetDateTime> {
 /// Reads by ranges of dates and halves a range until it fits a page. Reading on
 /// from the last event of a page would miss one that Zitadel shows after
 /// younger ones.
-async fn every_event(
-	after: Micros,
-	page: impl AsyncFn(Micros, Option<Micros>) -> Result<Vec<V1Event>>,
-) -> Result<(Vec<V1Event>, Vec<Micros>)> {
+// Not `AsyncFn`: its future cannot be proven `Send`.
+async fn every_event<Page, Fut>(after: Micros, page: Page) -> Result<(Vec<V1Event>, Vec<Micros>)>
+where
+	Page: Fn(Micros, Option<Micros>) -> Fut,
+	Fut: Future<Output = Result<Vec<V1Event>>> + Send,
+{
 	let mut events = Vec::new();
 	let mut too_many = Vec::new();
 	// Both ends are exclusive.
@@ -377,7 +379,8 @@ mod tests {
 	/// ends of a range are exclusive.
 	async fn read(dates: &[Micros]) -> (usize, Vec<Micros>) {
 		let stored: Vec<_> = dates.iter().enumerate().map(|(id, date)| event(id, *date)).collect();
-		let (events, too_many) = every_event(0, async |since, until| {
+		let stored = &stored;
+		let (events, too_many) = every_event(0, |since, until| async move {
 			Ok(stored
 				.iter()
 				.filter(|event| {
@@ -408,6 +411,15 @@ mod tests {
 		assert_eq!(read(&dates).await, (PAGE_SIZE + 3, vec![7]));
 		let dates = vec![7; 999];
 		assert_eq!(read(&dates).await, (999, vec![]));
+	}
+
+	/// Only type-checked: a consumer calls these from `#[async_trait]` methods
+	/// and spawned tasks, which need `Send` futures.
+	#[allow(dead_code)]
+	fn reading_futures_are_send(zitadel: &Zitadel, cursor: &EventCursor) {
+		fn assert_send<T: Send>(_: T) {}
+		assert_send(zitadel.events_after(0, &[]));
+		assert_send(cursor.read(zitadel, &[]));
 	}
 
 	#[test]
