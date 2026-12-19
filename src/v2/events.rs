@@ -23,8 +23,8 @@ impl Zitadel {
 		Ok(self.send_request::<V1ListEventsResponse>(request).await?.events.unwrap_or_default())
 	}
 
-	/// Every event of these types dated after `after`, and the dates with more
-	/// events than Zitadel shows.
+	/// Every event of these types dated after `after`, oldest first, and the
+	/// dates with more events than Zitadel shows.
 	pub async fn events_after(
 		&self,
 		after: Micros,
@@ -132,7 +132,7 @@ impl V1Event {
 /// What one reading found.
 #[derive(Clone, Debug)]
 pub struct EventsRead {
-	/// The events that were not known yet, in Zitadel's order.
+	/// The events that were not known yet, oldest first.
 	pub new: Vec<V1Event>,
 	/// Dates with more events than Zitadel shows.
 	pub too_many: Vec<Micros>,
